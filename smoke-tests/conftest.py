@@ -224,15 +224,28 @@ def journey_stack(request):
 
 
 @pytest.fixture
-def journey_page(browser, journey_stack):
-    """A fresh browser page for the journey; `page.errors` collects JavaScript errors."""
+def journey_page(browser, journey_stack, request):
+    """A fresh browser page for the journey; `page.errors` collects JavaScript errors.
+
+    A failing journey leaves a Playwright trace under `target/journey-artifacts/`.
+    """
     context = journey_stack.browser_context(browser)
+    context.tracing.start(screenshots=True, snapshots=True, sources=True)
     page = context.new_page()
     page.errors = []
     page.on("pageerror", lambda error: page.errors.append(f"pageerror: {error}"))
     page.on("console", lambda message: message.type == "error"
             and page.errors.append(f"console: {message.text}"))
     yield page
+    report = getattr(request.node, "rep_call", None)
+    if report is not None and report.failed:
+        folder = Path("target") / "journey-artifacts"
+        folder.mkdir(parents=True, exist_ok=True)
+        trace = folder / f"{request.node.name}.zip"
+        context.tracing.stop(path=str(trace))
+        print(f"journey trace: {trace}")
+    else:
+        context.tracing.stop()
     context.close()
 
 
@@ -307,6 +320,7 @@ def emit(event: str, **fields) -> None:
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield).get_result()
+    setattr(item, f"rep_{report.when}", report)
     failed_setup = report.when == "setup" and report.outcome != "passed"
     if report.when != "call" and not failed_setup:
         return
